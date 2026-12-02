@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="YNL">
 <meta name="theme-color" content="#FAFAF8">
-<meta name="app-version" content="033b6d828a">
+<meta name="app-version" content="b5822862a7">
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
@@ -170,6 +170,7 @@
   .cal-day.sel{background:var(--ink);color:var(--bg);border-color:var(--ink);}
   .cal-cam{height:15px;display:flex;align-items:center;}
   @media (max-width:520px){ .cal-grid{gap:3px;} .cal-day{font-size:13px;height:46px;} .cal-cam,.cal-cam svg{height:13px;} .cal-cam svg{width:13px;} }
+  .sec-title .t.t-wide{width:auto;min-width:170px;white-space:nowrap;padding:0 24px 10px;}
 </style>
 </head>
 <body>
@@ -969,6 +970,69 @@ document.addEventListener('visibilitychange', ()=>{ if(!document.hidden) checkFo
 window.addEventListener('load', ()=>{ setTimeout(checkForUpdate, 3000); });
 
 let vSesion = 1;           // sesión (entreno) abierta hoy para el día de rutina activo
+
+// ---------- Express Workout: entreno libre, sin día de rutina (dia_id queda vacío en la base de datos) ----------
+const EXPRESS_ID = 'express', EXPRESS_NOMBRE = 'Express Workout';
+function crearExpressDia(){ return { id: EXPRESS_ID, express: true, nombre: EXPRESS_NOMBRE, tipo: 'gym', ejercicios: [] }; }
+function diaDB(dia){ return dia && dia.express ? null : dia.id; }                       // valor de dia_id que se guarda/consulta
+function eqDia(q, diaId){ return diaId == null ? q.is('dia_id', null) : q.eq('dia_id', diaId); }
+function expressKey(){ return `ynl_express_${vCliente.id}_${todayStr()}_${vSesion}`; }
+function expressGuardarLista(){
+  try{ localStorage.setItem(expressKey(), JSON.stringify((vHoyDia.ejercicios || []).map(r=>r.ejercicio_id))); }catch(e){}
+}
+function expressRe(id, orden){
+  const e = (ejerciciosCache || []).find(x=>x.id === id); if(!e) return null;
+  return { id: 'x_' + id, ejercicio_id: id, series: 3, orden, notas: null, express: true,
+    ejercicios: { nombre: e.nombre, grupo_muscular: e.grupo_muscular, grupos_secundarios: e.grupos_secundarios || [] } };
+}
+// Los ejercicios del Express Workout de hoy: los que ya tienen series guardadas + los que agregó y aún no registra
+async function expressCargarEjercicios(dia){
+  if(!ejerciciosCache) await loadEjercicios();
+  let ids = [];
+  try{ ids = JSON.parse(localStorage.getItem(expressKey()) || '[]'); }catch(e){}
+  const rows = await eqDia(sb.from('registro_entreno').select('ejercicio_id').eq('cliente_id', vCliente.id).eq('fecha', todayStr()).eq('sesion', vSesion), null);
+  const deBD = (rows.data || []).map(r=>r.ejercicio_id);
+  ids = [...new Set([...ids, ...deBD])];
+  dia.ejercicios = ids.map((id, i)=>expressRe(id, i)).filter(Boolean);
+}
+function expressPickerHtml(){
+  const usados = new Set((vHoyDia.ejercicios || []).map(r=>r.ejercicio_id));
+  const grupos = {};
+  (ejerciciosCache || []).filter(e=>!usados.has(e.id)).forEach(e=>{ const g = e.grupo_muscular || 'Otros'; (grupos[g] = grupos[g] || []).push(e); });
+  const opts = Object.keys(grupos).sort((a, b)=>a.localeCompare(b)).map(g=>
+    `<optgroup label="${escHtml(g)}">${grupos[g].sort((a, b)=>a.nombre.localeCompare(b.nombre)).map(e=>`<option value="${e.id}">${escHtml(e.nombre)}</option>`).join('')}</optgroup>`).join('');
+  return `<div id="expressAdd" style="margin-top:14px;"><select id="expressSel" onchange="expressAgregar()"><option value="">+ Agregar ejercicio</option>${opts}</select></div>`;
+}
+async function expressAgregar(){
+  const sel = document.getElementById('expressSel'), id = sel && sel.value; if(!id) return;
+  const dia = vHoyDia; if(!dia || !dia.express) return;
+  const re = expressRe(id, dia.ejercicios.length); if(!re) return;
+  dia.ejercicios.push(re);
+  expressGuardarLista();
+  const { data } = await sb.from('registro_entreno').select('*').eq('cliente_id', vCliente.id).eq('ejercicio_id', id).order('fecha', { ascending:false }).order('numero_serie');
+  const st = crearEstadoEjercicio(re, data || [], dia, todayStr());
+  st.expanded = true; st.activeIndex = 0;
+  miEntrenoState[id] = st;
+  const box = document.getElementById('miEntrenoExs');
+  if(box){
+    const vacio = box.querySelector('p.muted'); if(vacio) vacio.remove();
+    box.insertAdjacentHTML('beforeend', renderEjercicioWidgetHtml(id));
+    const el = document.getElementById('teCard_' + id); if(el) el.scrollIntoView({ behavior:'smooth', block:'start' });
+  }
+  const add = document.getElementById('expressAdd'); if(add) add.outerHTML = expressPickerHtml();
+  navSaveEj();
+}
+function expressQuitar(ej){
+  const st = miEntrenoState[ej]; if(!st || st.series.some(s=>s.saved)) return;
+  vHoyDia.ejercicios = (vHoyDia.ejercicios || []).filter(r=>r.ejercicio_id !== ej);
+  delete miEntrenoState[ej];
+  expressGuardarLista();
+  const el = document.getElementById('teCard_' + ej); if(el) el.remove();
+  const add = document.getElementById('expressAdd'); if(add) add.outerHTML = expressPickerHtml();
+  const box = document.getElementById('miEntrenoExs');
+  if(box && !vHoyDia.ejercicios.length && !box.querySelector('p.muted')) box.insertAdjacentHTML('beforeend', '<p class="muted">Agrega los ejercicios de tu entreno.</p>');
+  navSaveEj();
+}
 let vHoyDia = null;        // día de rutina que el cliente tiene activo hoy
 let vEntrenoViewDate = null; // fecha que se está viendo en Entrenamiento (hoy = editable, otra = solo lectura)
 let miEntrenoState = {};   // { [ejercicio_id]: { re, activeIndex, series:[{peso,reps,prevLabel}] } }
@@ -1060,7 +1124,7 @@ async function renderClienteDetail(clienteId, opts){
     if(saved && saved.tab && (ausenciaReciente() || entrenoActivoGlobal())){
       vNavRestore = saved;
       await renderClienteTabsScreen(saved.tab);
-      if(saved.tab === 'entrenamiento' && saved.diaId && vRutinaDias.find(d=>d.id === saved.diaId)){
+      if(saved.tab === 'entrenamiento' && saved.diaId && (saved.diaId === EXPRESS_ID || vRutinaDias.find(d=>d.id === saved.diaId))){
         await selectDiaTab(saved.diaId);
       }
       vNavRestore = null;
@@ -1222,18 +1286,15 @@ async function renderEntrenamientoTab(){
 // ---------- Vista del cliente: día de hoy + Tracked Mode ----------
 async function renderMiEntrenamiento(){
   const wrap = document.getElementById('clienteTabContent');
-  if(!vRutinaDias.length){
-    wrap.innerHTML = `<h2>Entrenamiento</h2><p class="muted">Tu entrenador aún no te ha asignado una rutina.</p>`;
-    return;
-  }
   renderDiaAccordionList(null);
+  if(!vRutinaDias.length) wrap.insertAdjacentHTML('afterbegin', `<p class="muted" style="text-align:center;">Tu entrenador aún no te ha asignado una rutina.</p>`);
 }
 
 function renderDiaAccordionList(activeDiaId){
   const wrap = document.getElementById('clienteTabContent');
-  wrap.innerHTML = wrapAccordionList(vRutinaDias.map(d=>{
+  wrap.innerHTML = wrapAccordionList(vRutinaDias.concat([{ id: EXPRESS_ID, nombre: EXPRESS_NOMBRE }]).map(d=>{
     const isActive = d.id === activeDiaId;
-    return `<div class="sec-title${isActive ? ' active' : ''}" onclick="selectDiaTab('${d.id}')"><span class="t">${d.nombre}<span class="chev">${isActive ? '▴' : '▾'}</span></span></div>`
+    return `<div class="sec-title${isActive ? ' active' : ''}" onclick="selectDiaTab('${d.id}')"><span class="t${d.id === EXPRESS_ID ? ' t-wide' : ''}">${d.nombre}<span class="chev">${isActive ? '▴' : '▾'}</span></span></div>`
       + (isActive ? `<div id="miEntrenoDiaContent" style="margin-bottom:18px;">${loadingHtml()}</div>` : '');
   }).join(''));
 }
@@ -1253,8 +1314,8 @@ async function resolveSesionActual(dia){
   const today = todayStr();
   const tabla = dia.tipo === 'gym' ? 'registro_entreno' : 'registro_running';
   const [rows, comp] = await Promise.all([
-    sb.from(tabla).select('sesion').eq('cliente_id', vCliente.id).eq('fecha', today).eq('dia_id', dia.id),
-    sb.from('entrenos_completados').select('sesion').eq('cliente_id', vCliente.id).eq('fecha', today).eq('dia_id', dia.id)
+    eqDia(sb.from(tabla).select('sesion').eq('cliente_id', vCliente.id).eq('fecha', today), diaDB(dia)),
+    eqDia(sb.from('entrenos_completados').select('sesion').eq('cliente_id', vCliente.id).eq('fecha', today), diaDB(dia))
   ]);
   const err = rows.error || comp.error;
   if(err) return { error: err.message };
@@ -1276,6 +1337,7 @@ async function renderDiaForDate(){
       return;
     }
     vSesion = rs.sesion;
+    if(dia.express) await expressCargarEjercicios(dia);
   }
   const bodyHtml = dia.tipo === 'gym'
     ? await buildMiEntrenoExsHtml(dia, vEntrenoViewDate, isToday)
@@ -1293,9 +1355,10 @@ async function renderDiaForDate(){
     </div>` : ''}
     ${(isToday && vSesion > 1) ? `<p class="muted" style="margin:-6px 0 12px;font-size:12px;">Entreno ${vSesion} de hoy</p>` : ''}
     ${bodyHtml}
+    ${(dia.express && isToday) ? expressPickerHtml() : ''}
     ${isToday ? `<div class="inline" style="margin-top:18px;">
       ${dia.tipo!=='gym' ? `<button class="secondary" onclick="guardarProgresoDia(false)">Guardar progreso</button>` : ''}
-      <button onclick="guardarProgresoDia(true)">Completar día y avanzar</button>
+      <button onclick="guardarProgresoDia(true)">${dia.express ? 'Completar entreno' : 'Completar día y avanzar'}</button>
     </div>` : `<p class="muted" style="margin-top:12px;">Viendo historial — no editable.</p>`}`;
   if(isToday && dia.tipo==='gym'){
     actualizarBotonIniciar();
@@ -1304,7 +1367,7 @@ async function renderDiaForDate(){
 }
 
 async function selectDiaTab(diaId){
-  if(vHoyDia && vHoyDia.id === diaId){
+  if(vHoyDia && vHoyDia.id === diaId && document.getElementById('miEntrenoDiaContent')){   // tocar el día abierto lo cierra; si ya se completó, tocarlo lo vuelve a abrir
     vHoyDia = null;
     navSave({ diaId:null, exp:[], act:{} });
     renderDiaAccordionList(null);
@@ -1312,7 +1375,7 @@ async function selectDiaTab(diaId){
   }
   navSave({ diaId, exp:[], act:{} });
   renderDiaAccordionList(diaId);
-  const dia = vRutinaDias.find(d=>d.id===diaId);
+  const dia = diaId === EXPRESS_ID ? crearExpressDia() : vRutinaDias.find(d=>d.id===diaId);
   await renderDiaContent(dia);
 }
 
@@ -1323,7 +1386,7 @@ async function buildMiEntrenoExsHtml(dia, viewDate, isToday){
   ));
 
   if(!isToday){
-    const rowsDe = (i)=> (histResults[i].data || []).filter(h=>h.fecha===viewDate && h.dia_id===dia.id);
+    const rowsDe = (i)=> (histResults[i].data || []).filter(h=>h.fecha===viewDate && h.dia_id===diaDB(dia));
     const sesionesDia = [...new Set(ejs.flatMap((re,i)=>rowsDe(i).map(r=>r.sesion || 1)))].sort((a,b)=>a-b);
     const tabla = (rs)=> `<div class="scroll"><table><thead><tr><th>Serie</th><th>Peso (kg)</th><th>Reps</th></tr></thead><tbody>
           ${rs.sort((a,b)=>a.numero_serie-b.numero_serie).map(r=>`<tr><td>${r.numero_serie}</td><td>${r.peso ?? '—'}</td><td>${r.reps ?? '—'}</td></tr>`).join('')}
@@ -1360,9 +1423,24 @@ async function buildMiEntrenoExsHtml(dia, viewDate, isToday){
   ejs.forEach((re, i)=>{
     if(vistos.has(re.ejercicio_id)) return;   // el mismo ejercicio repetido en el día solo cuenta una vez
     vistos.add(re.ejercicio_id);
-    const hist = histResults[i].data || [];
-    const todayRows = hist.filter(h=>h.fecha===today && h.dia_id===dia.id && (h.sesion || 1) === vSesion);
-    const prevRows = hist.filter(h=>h.fecha!==today || (h.dia_id===dia.id && (h.sesion || 1) !== vSesion));
+    miEntrenoState[re.ejercicio_id] = crearEstadoEjercicio(re, histResults[i].data || [], dia, today);
+  });
+  navSaveEj();
+  const header = entrenoTimerHeaderHtml();
+  if(!ejs.length) return '<div id="miEntrenoExs">' + header + (dia.express ? '<p class="muted">Agrega los ejercicios de tu entreno.</p>' : '<p class="muted">Este día no tiene ejercicios asignados todavía.</p>') + '</div>';
+  const pintados = new Set();
+  return '<div id="miEntrenoExs">' + header + ejs.map(re=>{
+    if(pintados.has(re.ejercicio_id)) return renderEjercicioRepetidoHtml(re);
+    pintados.add(re.ejercicio_id);
+    return renderEjercicioWidgetHtml(re.ejercicio_id);
+  }).join('') + '</div>';
+}
+
+// Estado de un ejercicio del entreno de hoy (series guardadas, referencias de la última vez y PR)
+function crearEstadoEjercicio(re, hist, dia, today){
+  {
+    const todayRows = hist.filter(h=>h.fecha===today && h.dia_id===diaDB(dia) && (h.sesion || 1) === vSesion);
+    const prevRows = hist.filter(h=>h.fecha!==today || (h.dia_id===diaDB(dia) && (h.sesion || 1) !== vSesion));
     const nSeries = Math.max(re.series || 3, todayRows.length || 0, 1);
     const series = [];
     for(let n=1; n<=nSeries; n++){
@@ -1388,24 +1466,16 @@ async function buildMiEntrenoExsHtml(dia, viewDate, isToday){
     });
     const prevE1rm = prevRows.map(h=>e1rmEpley(h.peso, h.reps)).filter(v=>v!=null);
     const rs = vNavRestore;
-    miEntrenoState[re.ejercicio_id] = {
+    const st = {
       re, series,
       activeIndex: (rs && rs.act && rs.act[re.ejercicio_id] != null) ? Math.min(rs.act[re.ejercicio_id], series.length - 1) : 0,
       expanded: !!(rs && rs.exp && rs.exp.includes(re.ejercicio_id)),
       prevBest: prevE1rm.length ? Math.max(...prevE1rm) : 0,
       hasPrev: prevE1rm.length > 0
     };
-    recomputePRs(miEntrenoState[re.ejercicio_id]);
-  });
-  navSaveEj();
-  const header = entrenoTimerHeaderHtml();
-  if(!ejs.length) return '<div id="miEntrenoExs">' + header + '<p class="muted">Este día no tiene ejercicios asignados todavía.</p></div>';
-  const pintados = new Set();
-  return '<div id="miEntrenoExs">' + header + ejs.map(re=>{
-    if(pintados.has(re.ejercicio_id)) return renderEjercicioRepetidoHtml(re);
-    pintados.add(re.ejercicio_id);
-    return renderEjercicioWidgetHtml(re.ejercicio_id);
-  }).join('') + '</div>';
+    recomputePRs(st);
+    return st;
+  }
 }
 
 function notaCorta(s){ s = String(s).replace(/\s+/g, ' ').trim(); return s.length > 26 ? s.slice(0, 25) + '…' : s; }
@@ -1455,6 +1525,7 @@ function renderEjercicioWidgetHtml(ej){
         ${cur.isPR ? `<span class="pr-badge">¡Nuevo PR!</span>` : ''}
       </div>
       <button class="te-save${cur.saved ? ' saved' : ''}" style="width:100%;" onclick="guardarSerie('${ej}')">${cur.saved ? 'Guardado ✓' : '✓'}</button>
+      ${(re.express && !st.series.some(s=>s.saved)) ? `<div style="text-align:center;margin-top:10px;"><button type="button" class="small secondary" onclick="expressQuitar('${ej}')">Quitar ejercicio</button></div>` : ''}
     </div>
   </div>`;
 }
@@ -1836,9 +1907,9 @@ async function guardarSerie(ej){
   // Después se guarda en la base de datos
   vSaving[clave] = true;
   try{
-    await sb.from('registro_entreno').delete().eq('cliente_id', vCliente.id).eq('fecha', today).eq('dia_id', dia.id).eq('ejercicio_id', ej).eq('numero_serie', idx+1).eq('sesion', vSesion);
+    await eqDia(sb.from('registro_entreno').delete().eq('cliente_id', vCliente.id).eq('fecha', today), diaDB(dia)).eq('ejercicio_id', ej).eq('numero_serie', idx+1).eq('sesion', vSesion);
     if(tieneDatos){
-      const ins = await sb.from('registro_entreno').insert({ cliente_id: vCliente.id, fecha: today, dia_id: dia.id, ejercicio_id: ej, numero_serie: idx+1, peso, reps, sesion: vSesion });
+      const ins = await sb.from('registro_entreno').insert({ cliente_id: vCliente.id, fecha: today, dia_id: diaDB(dia), ejercicio_id: ej, numero_serie: idx+1, peso, reps, sesion: vSesion });
       if(ins.error) throw ins.error;
     }
   }catch(e){
@@ -2147,7 +2218,7 @@ function compartirEntrenoHist(i){
     km = r.distancia_km; pace = r.pace;
     if(r.tiempo_min) durSeg = r.tiempo_min * 60;
   }
-  showEntrenoResumen({ tipo, dia: dSem, rutina: dia ? dia.nombre : 'Entreno', durSeg, volKg, km, pace, volver: 'progreso' });
+  showEntrenoResumen({ tipo, dia: dSem, rutina: dia ? dia.nombre : (g.diaId == null ? EXPRESS_NOMBRE : 'Entreno'), durSeg, volKg, km, pace, volver: 'progreso' });
 }
 
 async function guardarProgresoDia(avanzar){
@@ -2162,11 +2233,11 @@ async function guardarProgresoDia(avanzar){
     Object.entries(miEntrenoState).forEach(([ej, st])=>{
       st.series.forEach((s, i)=>{
         if(s.peso !== null || s.reps !== null){
-          rows.push({ cliente_id: vCliente.id, fecha: today, dia_id: dia.id, ejercicio_id: ej, numero_serie: i+1, peso: s.peso, reps: s.reps, sesion: vSesion });
+          rows.push({ cliente_id: vCliente.id, fecha: today, dia_id: diaDB(dia), ejercicio_id: ej, numero_serie: i+1, peso: s.peso, reps: s.reps, sesion: vSesion });
         }
       });
     });
-    await sb.from('registro_entreno').delete().eq('cliente_id', vCliente.id).eq('fecha', today).eq('dia_id', dia.id).eq('sesion', vSesion);
+    await eqDia(sb.from('registro_entreno').delete().eq('cliente_id', vCliente.id).eq('fecha', today), diaDB(dia)).eq('sesion', vSesion);
     if(rows.length){
       const ins = await sb.from('registro_entreno').insert(rows);
       if(ins.error){ alert('No se pudo guardar: ' + ins.error.message); return; }
@@ -2197,8 +2268,13 @@ async function guardarProgresoDia(avanzar){
       if(!startMs){ try{ startMs = parseInt(localStorage.getItem(entrenoTimerKey())); }catch(e){} }
       if(startMs) durSeg = (Date.now() - startMs) / 1000;
     }
+    let yaEntrenoHoy = false;   // Express Workout: si hoy ya completó otro entreno, este es un extra y no salta el día de la rutina
+    if(dia.express){
+      const previo = await sb.from('entrenos_completados').select('sesion').eq('cliente_id', vCliente.id).eq('fecha', today).limit(1);
+      yaEntrenoHoy = !!(previo.data && previo.data.length);
+    }
     if(hayRegistro){
-      const fila = { cliente_id: vCliente.id, dia_id: dia.id, fecha: today, sesion: vSesion };
+      const fila = { cliente_id: vCliente.id, dia_id: diaDB(dia), fecha: today, sesion: vSesion };
       let comp = await sb.from('entrenos_completados').insert({ ...fila, duracion_seg: durSeg ? Math.round(durSeg) : null });
       if(comp.error && /duracion_seg/i.test(comp.error.message || '')){
         comp = await sb.from('entrenos_completados').insert(fila);   // la columna aún no existe: se guarda sin duración
@@ -2207,10 +2283,20 @@ async function guardarProgresoDia(avanzar){
     }
     try{ localStorage.removeItem(entrenoTimerKey()); }catch(e){}
     clearEntrenoTimer();
-    const idx = vRutinaDias.findIndex(d=>d.id===dia.id);
-    const nextValue = ((idx + 1) % vRutinaDias.length) + 1;
-    await sb.from('clientes').update({ entreno_dia_actual: nextValue }).eq('id', vCliente.id);
-    vCliente.entreno_dia_actual = nextValue;
+    if(dia.express){
+      // Express Workout: salta el día pendiente (el siguiente entreno de rutina es el que sigue), salvo que sea un extra
+      try{ localStorage.removeItem(expressKey()); }catch(e){}
+      if(hayRegistro && !yaEntrenoHoy && vRutinaDias.length){
+        const nextValue = ((vCliente.entreno_dia_actual || 1) % vRutinaDias.length) + 1;
+        await sb.from('clientes').update({ entreno_dia_actual: nextValue }).eq('id', vCliente.id);
+        vCliente.entreno_dia_actual = nextValue;
+      }
+    } else {
+      const idx = vRutinaDias.findIndex(d=>d.id===dia.id);
+      const nextValue = ((idx + 1) % vRutinaDias.length) + 1;
+      await sb.from('clientes').update({ entreno_dia_actual: nextValue }).eq('id', vCliente.id);
+      vCliente.entreno_dia_actual = nextValue;
+    }
   }
   try{ localStorage.removeItem(draftKey()); }catch(e){}
   navSave({ diaId:null, exp:[], act:{} });
@@ -3378,7 +3464,7 @@ function renderHistorialEntrenos(){
   let html = '';
   lista.forEach((g, i)=>{
     const dia = vRutinaDias.find(d=>d.id === g.diaId);
-    const nombre = dia ? dia.nombre : 'Entreno';
+    const nombre = dia ? dia.nombre : (g.diaId == null ? EXPRESS_NOMBRE : 'Entreno');
     const multi = porDia[g.fecha + '|' + g.diaId] > 1;
     let detalle = '';
     if(g.tipo === 'gym'){
@@ -3427,12 +3513,12 @@ function toggleHE(i){
 async function eliminarEntrenoHist(i){
   const g = vHE && vHE.lista && vHE.lista[i]; if(!g) return;
   const dia = vRutinaDias.find(d=>d.id === g.diaId);
-  if(!confirm(`¿Eliminar el entreno del ${heFecha(g.fecha)} (${dia ? dia.nombre : 'Entreno'})? No se puede deshacer.`)) return;
+  if(!confirm(`¿Eliminar el entreno del ${heFecha(g.fecha)} (${dia ? dia.nombre : (g.diaId == null ? EXPRESS_NOMBRE : 'Entreno')})? No se puede deshacer.`)) return;
   const tabla = g.tipo === 'gym' ? 'registro_entreno' : 'registro_running';
-  const r1 = await sb.from(tabla).delete().eq('cliente_id', vCliente.id).eq('fecha', g.fecha).eq('dia_id', g.diaId).eq('sesion', g.sesion).select();
+  const r1 = await eqDia(sb.from(tabla).delete().eq('cliente_id', vCliente.id).eq('fecha', g.fecha), g.diaId).eq('sesion', g.sesion).select();
   if(r1.error){ alert('No se pudo eliminar: ' + r1.error.message); return; }
   if((r1.data || []).length === 0 && g.rows.length > 0){ alert('No se pudo eliminar. Puede ser un tema de permisos en Supabase; avísame y lo revisamos.'); return; }
-  await sb.from('entrenos_completados').delete().eq('cliente_id', vCliente.id).eq('fecha', g.fecha).eq('dia_id', g.diaId).eq('sesion', g.sesion);
+  await eqDia(sb.from('entrenos_completados').delete().eq('cliente_id', vCliente.id).eq('fecha', g.fecha), g.diaId).eq('sesion', g.sesion);
   delete vHE.grupos[g.key];
   renderHistorialEntrenos();
 }
@@ -3996,6 +4082,8 @@ window.switchClienteTab=switchClienteTab;
 window.renderClienteHome=renderClienteHome; window.renderClienteTabsScreen=renderClienteTabsScreen;
 window.toggleAccordionSection=toggleAccordionSection;
 window.cargarSeriesGrupo=cargarSeriesGrupo;
+window.expressAgregar=expressAgregar;
+window.expressQuitar=expressQuitar;
 window.fotoMes=fotoMes;
 window.fotoSelDia=fotoSelDia;
 window.renderFotosGrid=renderFotosGrid;
