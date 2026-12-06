@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="YNL">
 <meta name="theme-color" content="#FAFAF8">
-<meta name="app-version" content="b5822862a7">
+<meta name="app-version" content="655670e40c">
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
@@ -218,6 +218,21 @@
       <button id="foodModalSaveBtn" onclick="saveFood()">Guardar</button>
     </div>
     <p class="error" id="foodModalErr"></p>
+  </div>
+</div>
+
+<!-- ===================== MODAL: RENOMBRAR CATEGORÍA DE ALIMENTOS ===================== -->
+<div class="modal-bg" id="catModalBg">
+  <div class="modal">
+    <h1 style="font-size:16px;">Renombrar categoría</h1>
+    <label>Nombre de la categoría</label>
+    <input type="text" id="cat_nuevo_nombre" onkeydown="if(event.key==='Enter') saveCatRename()">
+    <p class="muted" id="catModalInfo" style="font-size:12px;margin:6px 0 0;"></p>
+    <div class="modal-actions">
+      <button class="secondary" onclick="closeCatModal()">Cancelar</button>
+      <button onclick="saveCatRename()">Guardar</button>
+    </div>
+    <p class="error" id="catModalErr"></p>
   </div>
 </div>
 
@@ -611,12 +626,14 @@ async function loadAlimentos(){
   if(document.getElementById('foodTableBody')) renderFoodRows(alimentosCache);
 }
 
+let foodCatNames = [];   // categorías actuales (para renombrarlas por posición)
 function renderFoodRows(list){
   const byCat = {};
   list.forEach(f=>{ (byCat[f.categoria]=byCat[f.categoria]||[]).push(f); });
+  foodCatNames = [...new Set((alimentosCache || []).map(f=>f.categoria))];
   let html = '';
   Object.keys(byCat).forEach(cat=>{
-    html += `<tr><td colspan="7" class="cat-header">${cat}</td></tr>`;
+    html += `<tr><td colspan="7" class="cat-header">${cat} <button class="icon-btn" title="Renombrar categoría" style="font-size:12px;" onclick="openCatRename(${foodCatNames.indexOf(cat)})">✎</button></td></tr>`;
     byCat[cat].forEach(f=>{
       html += `<tr><td>${f.nombre}${f.unidad_label ? `<br><span class="muted">1 ${f.unidad_label} ≈ ${f.unidad_gramos ? f.unidad_gramos + ' g' : 'valores por unidad'}</span>` : ''}</td><td>${f.kcal}</td><td>${f.proteina}</td><td>${f.carbohidratos}</td><td>${f.grasa}</td><td>${f.fibra}</td><td style="white-space:nowrap;"><button class="icon-btn" title="Editar" onclick="openEditFood('${f.id}')">✎</button> <button class="icon-btn" title="Eliminar" onclick="confirmDeleteFood('${f.id}')">✕</button></td></tr>`;
     });
@@ -711,6 +728,33 @@ function onFoodCatChange(){
   document.getElementById('f_cat_nueva').style.display = isNew ? '' : 'none';
 }
 function closeFoodModal(){ document.getElementById('foodModalBg').classList.remove('show'); }
+
+// Renombrar una categoría de alimentos: la categoría es un texto guardado en cada alimento, así que se cambia en todos los de esa categoría
+let renamingCat = null;
+function openCatRename(i){
+  const cat = foodCatNames[i]; if(cat == null) return;
+  renamingCat = cat;
+  const n = (alimentosCache || []).filter(f=>f.categoria === cat).length;
+  document.getElementById('cat_nuevo_nombre').value = cat;
+  document.getElementById('catModalInfo').textContent = `Se cambiará en ${n} alimento${n === 1 ? '' : 's'}.`;
+  document.getElementById('catModalErr').textContent = '';
+  document.getElementById('catModalBg').classList.add('show');
+  setTimeout(()=>{ const inp = document.getElementById('cat_nuevo_nombre'); inp.focus(); inp.select(); }, 50);
+}
+function closeCatModal(){ document.getElementById('catModalBg').classList.remove('show'); renamingCat = null; }
+async function saveCatRename(){
+  const err = document.getElementById('catModalErr');
+  const nuevo = document.getElementById('cat_nuevo_nombre').value.trim(), viejo = renamingCat;
+  if(viejo == null) return;
+  if(!nuevo){ err.textContent = 'Escribe el nombre de la categoría.'; return; }
+  if(nuevo === viejo){ closeCatModal(); return; }
+  if((alimentosCache || []).some(f=>f.categoria === nuevo) && !confirm(`Ya existe la categoría "${nuevo}". Los alimentos de "${viejo}" se unirán a ella. ¿Continuar?`)) return;
+  const { data, error } = await sb.from('alimentos').update({ categoria: nuevo }).eq('categoria', viejo).select('id');
+  if(error){ err.textContent = error.message; return; }
+  if(!data || !data.length){ err.textContent = 'No se pudo actualizar (permisos).'; return; }
+  closeCatModal();
+  await loadAlimentos();
+}
 
 async function saveFood(){
   const catSelVal = document.getElementById('f_cat').value;
@@ -4082,6 +4126,9 @@ window.switchClienteTab=switchClienteTab;
 window.renderClienteHome=renderClienteHome; window.renderClienteTabsScreen=renderClienteTabsScreen;
 window.toggleAccordionSection=toggleAccordionSection;
 window.cargarSeriesGrupo=cargarSeriesGrupo;
+window.openCatRename=openCatRename;
+window.closeCatModal=closeCatModal;
+window.saveCatRename=saveCatRename;
 window.expressAgregar=expressAgregar;
 window.expressQuitar=expressQuitar;
 window.fotoMes=fotoMes;
