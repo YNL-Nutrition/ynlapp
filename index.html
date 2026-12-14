@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="YNL">
 <meta name="theme-color" content="#FAFAF8">
-<meta name="app-version" content="8480b517bb">
+<meta name="app-version" content="9924e0ee5e">
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
@@ -314,6 +314,28 @@
       <button id="eeSaveBtn" onclick="saveEditEntry()">Guardar cambios</button>
     </div>
     <p class="error" id="eeModalErr"></p>
+  </div>
+</div>
+
+<!-- ===================== MODAL: RECETA ===================== -->
+<div class="modal-bg" id="recModalBg">
+  <div class="modal" style="width:560px;">
+    <h1 style="font-size:16px;" id="recModalTitulo">Nueva receta</h1>
+    <label>Nombre</label>
+    <input type="text" id="rec_nombre" placeholder="Ej. Torta de proteína" oninput="updRecetaCampo('nombre', this.value)">
+    <label style="margin-top:12px;">Ingredientes</label>
+    <div id="recDraftRows"></div>
+    <div style="margin-top:8px;"><button class="secondary small" onclick="addRecetaRow()">+ Agregar ingrediente</button></div>
+    <div class="grid2" style="margin-top:14px;">
+      <div class="field"><label>Porciones</label><input type="number" step="any" min="0" id="rec_porciones" oninput="updRecetaCampo('porciones', this.value)"></div>
+      <div class="field"><label>Peso total ya hecha (g), opcional</label><input type="number" step="any" min="0" id="rec_peso" oninput="updRecetaCampo('peso', this.value)"></div>
+    </div>
+    <div id="recResumen" style="margin-top:14px;"></div>
+    <div class="modal-actions">
+      <button class="secondary" onclick="closeRecetaModal()">Cancelar</button>
+      <button id="recSaveBtn" onclick="saveReceta()">Guardar</button>
+    </div>
+    <p class="error" id="recModalErr"></p>
   </div>
 </div>
 
@@ -2527,13 +2549,14 @@ async function renderNutricionTab(){
   const cliente = vCliente;
   document.getElementById('clienteTabContent').innerHTML = loadingHtml();
 
-  const [[metasRes, regRes, notasRes, pesosRes, plantillasRes]] = await Promise.all([
+  const [[metasRes, regRes, notasRes, pesosRes, plantillasRes, recetasRes]] = await Promise.all([
     Promise.all([
       sb.from('metas').select('*').eq('cliente_id', vCliente.id).order('fecha_desde', {ascending:false}).limit(1),
       sb.from('registro').select('*').eq('cliente_id', vCliente.id).eq('fecha', vDate).order('created_at'),
       sb.from('notas').select('*').eq('cliente_id', vCliente.id).eq('tipo','dia').eq('fecha', vDate).order('created_at', {ascending:false}),
       sb.from('pesos').select('*').eq('cliente_id', vCliente.id).order('fecha'),
-      sb.from('plantillas_comida').select('*, plantilla_items(*, alimentos(nombre))').eq('cliente_id', vCliente.id).order('nombre')
+      sb.from('plantillas_comida').select('*, plantilla_items(*, alimentos(nombre))').eq('cliente_id', vCliente.id).order('nombre'),
+      sb.from('recetas').select('*, receta_items(*)').eq('cliente_id', vCliente.id).order('nombre')
     ]),
     minDelay(TAB_LOADING_MIN_MS)
   ]);
@@ -2542,6 +2565,7 @@ async function renderNutricionTab(){
   vEntries = regRes.data || [];
   vWeights = pesosRes.data || [];
   vPlantillas = plantillasRes.data || [];
+  asignarRecetas((recetasRes && recetasRes.data) || []);
 
   const metasBody = `
       <div class="grid2">
@@ -2587,6 +2611,8 @@ async function renderNutricionTab(){
       <div data-html2canvas-ignore="true" style="padding-bottom:16px;">
         <h2>Favoritos</h2>
         <div id="plantillasList">${renderPlantillasListHtml()}</div>
+        <h2 style="margin-top:28px;">Recetas</h2>
+        <div id="recetasList">${renderRecetasListHtml()}</div>
       </div>
 
       <h2>Progreso del día</h2>
@@ -2723,7 +2749,7 @@ function calcularMacros(){
 function populateFoodSelect(){
   const sel = document.getElementById('entryFood');
   const byCat = {};
-  (alimentosCache||[]).forEach(f=>{ (byCat[f.categoria]=byCat[f.categoria]||[]).push(f); });
+  foodsParaSelector().forEach(f=>{ (byCat[f.categoria]=byCat[f.categoria]||[]).push(f); });
   sel.innerHTML = Object.keys(byCat).map(cat=>{
     const opts = byCat[cat].map(f=>`<option value="${f.id}">${f.nombre}</option>`).join('');
     return `<optgroup label="${cat}">${opts}</optgroup>`;
@@ -2752,7 +2778,7 @@ function foodPortion(food, mode, qty){
 
 function onFoodChange(){
   const foodId = document.getElementById('entryFood').value;
-  const food = (alimentosCache||[]).find(f=>f.id===foodId);
+  const food = buscarAlimento(foodId);
   const wrap = document.getElementById('entryUnitModeWrap');
   const modeSel = document.getElementById('entryUnitMode');
   const label = document.getElementById('entryPortionLabel');
@@ -2773,12 +2799,15 @@ function onFoodChange(){
     wrap.style.display = 'none';
     modeSel.innerHTML = '<option value="g">Gramos</option>';
   }
+  if(food && food.receta && food.unidad_label){   // las recetas se registran por porción por defecto
+    modeSel.value = 'unidad'; document.getElementById('entryPortion').value = 1; label.textContent = 'Cantidad'; return;
+  }
   label.textContent = 'Porción (g)';
 }
 
 function onUnitModeChange(){
   const foodId = document.getElementById('entryFood').value;
-  const food = (alimentosCache||[]).find(f=>f.id===foodId);
+  const food = buscarAlimento(foodId);
   const mode = document.getElementById('entryUnitMode').value;
   document.getElementById('entryPortion').value = mode==='unidad' ? 1 : 100;
   document.getElementById('entryPortionLabel').textContent = (food && mode==='unidad') ? 'Cantidad' : 'Porción (g)';
@@ -2833,7 +2862,7 @@ async function addEntry(){
   const foodId = document.getElementById('entryFood').value;
   const rawVal = parseFloat(document.getElementById('entryPortion').value);
   const meal = document.getElementById('entryMeal').value;
-  const food = (alimentosCache||[]).find(f=>f.id===foodId);
+  const food = buscarAlimento(foodId);
   const mode = document.getElementById('entryUnitMode').value;
   if(!food || isNaN(rawVal) || rawVal<=0){ alert('Selecciona un alimento y una porción válida.'); return; }
   const pr = foodPortion(food, mode, rawVal);
@@ -2878,9 +2907,9 @@ function openEditEntry(id){
   editingEntryId = id;
   const err = document.getElementById('eeModalErr'); err.textContent = '';
   const byCat = {};
-  (alimentosCache||[]).forEach(f=>{ (byCat[f.categoria]=byCat[f.categoria]||[]).push(f); });
+  foodsParaSelector().forEach(f=>{ (byCat[f.categoria]=byCat[f.categoria]||[]).push(f); });
   document.getElementById('ee_food').innerHTML = Object.keys(byCat).map(cat=>`<optgroup label="${escHtml(cat)}">${byCat[cat].map(f=>`<option value="${f.id}">${escHtml(f.nombre)}</option>`).join('')}</optgroup>`).join('');
-  const food = (alimentosCache||[]).find(f=>f.nombre===e.alimento);
+  const food = buscarAlimentoPorNombre(e.alimento);
   const porcion = String(e.porcion||'');
   let qty = parseFloat(porcion.replace(',','.'));
   let mode = 'g';
@@ -2890,7 +2919,7 @@ function openEditEntry(id){
   } else {
     err.textContent = 'No encontré el alimento original en la lista. Elige uno y revisa la cantidad.';
   }
-  const cur = (alimentosCache||[]).find(f=>f.id===document.getElementById('ee_food').value);
+  const cur = buscarAlimento(document.getElementById('ee_food').value);
   eeBuildMode(cur, mode);
   document.getElementById('ee_qty').value = isNaN(qty) ? 100 : qty;
   document.getElementById('ee_meal').value = e.comida;
@@ -2898,12 +2927,12 @@ function openEditEntry(id){
 }
 function closeEditEntry(){ document.getElementById('eeModalBg').classList.remove('show'); }
 function onEditEntryFoodChange(){
-  const food = (alimentosCache||[]).find(f=>f.id===document.getElementById('ee_food').value);
+  const food = buscarAlimento(document.getElementById('ee_food').value);
   eeBuildMode(food, 'g');
   document.getElementById('ee_qty').value = foodSinPeso(food) ? 1 : 100;
 }
 function onEditEntryModeChange(){
-  const food = (alimentosCache||[]).find(f=>f.id===document.getElementById('ee_food').value);
+  const food = buscarAlimento(document.getElementById('ee_food').value);
   const mode = document.getElementById('ee_mode').value;
   document.getElementById('ee_qty').value = mode==='unidad' ? 1 : 100;
   document.getElementById('ee_qtyLabel').textContent = (food && mode==='unidad') ? 'Cantidad' : 'Porción (g)';
@@ -2911,7 +2940,7 @@ function onEditEntryModeChange(){
 async function saveEditEntry(){
   const err = document.getElementById('eeModalErr'); err.textContent = '';
   const e = vEntries.find(x=>x.id===editingEntryId); if(!e) return;
-  const food = (alimentosCache||[]).find(f=>f.id===document.getElementById('ee_food').value);
+  const food = buscarAlimento(document.getElementById('ee_food').value);
   const rawVal = parseFloat(document.getElementById('ee_qty').value);
   const mode = document.getElementById('ee_mode').value;
   const meal = document.getElementById('ee_meal').value;
@@ -2943,6 +2972,189 @@ async function saveEditEntry(){
   if(!ok) return;
   closeEditEntry();
   await loadLogForDate(vDate);
+}
+
+// ---------- Recetas ----------
+// Una receta suma sus ingredientes y se registra como un alimento más ("Recetas" en el selector), por porción o por gramos.
+let vRecetas = [], vRecetaFoods = [];
+function buscarAlimento(id){
+  const k = String(id);
+  return (alimentosCache || []).find(f=>String(f.id) === k) || vRecetaFoods.find(f=>String(f.id) === k) || null;
+}
+function buscarAlimentoPorNombre(n){
+  return (alimentosCache || []).find(f=>f.nombre === n) || vRecetaFoods.find(f=>f.nombre === n) || null;
+}
+function foodsParaSelector(){ return [...vRecetaFoods, ...(alimentosCache || [])]; }
+
+// Macros de un ingrediente. Modos: 'g' gramos, 'ml' mililitros (1 ml = 1 g), 'unidad'
+function recItemCalc(it){
+  const food = (alimentosCache || []).find(f=>String(f.id) === String(it.alimento_id));
+  const qty = Number(it.cantidad);
+  if(!food || !(qty > 0)) return null;
+  let factor;
+  if(foodSinPeso(food)) factor = qty;                                              // sus valores ya son por unidad
+  else if(it.unidad_modo === 'unidad' && food.unidad_label) factor = qty * food.unidad_gramos / 100;
+  else factor = qty / 100;                                                         // gramos o mililitros
+  return { food, factor, kcal: food.kcal * factor, proteina: food.proteina * factor, carbohidratos: food.carbohidratos * factor, grasa: food.grasa * factor, fibra: (food.fibra || 0) * factor };
+}
+function recetaTotales(items){
+  const t = { kcal:0, proteina:0, carbohidratos:0, grasa:0, fibra:0, faltan:0 };
+  (items || []).forEach(it=>{
+    const c = recItemCalc(it);
+    if(!c){ t.faltan++; return; }
+    ['kcal', 'proteina', 'carbohidratos', 'grasa', 'fibra'].forEach(k=>{ t[k] += c[k]; });
+  });
+  return t;
+}
+// La receta como "alimento": con peso total, sus valores quedan por 100 g y la porción pesa peso/porciones; sin peso, por porción
+function recetaComoAlimento(r){
+  const t = recetaTotales(r.receta_items);
+  const n = Number(r.porciones) > 0 ? Number(r.porciones) : 1, peso = Number(r.peso_total_g) > 0 ? Number(r.peso_total_g) : null;
+  const base = { id: 'rec_' + r.id, nombre: r.nombre, categoria: 'Recetas', receta: true, unidad_label: 'porción' };
+  if(peso){
+    const k = 100 / peso;
+    return { ...base, kcal: t.kcal * k, proteina: t.proteina * k, carbohidratos: t.carbohidratos * k, grasa: t.grasa * k, fibra: t.fibra * k, unidad_gramos: peso / n };
+  }
+  return { ...base, kcal: t.kcal / n, proteina: t.proteina / n, carbohidratos: t.carbohidratos / n, grasa: t.grasa / n, fibra: t.fibra / n, unidad_gramos: null };
+}
+function asignarRecetas(lista){
+  vRecetas = lista || [];
+  vRecetaFoods = vRecetas.map(recetaComoAlimento);
+}
+async function reloadRecetas(){
+  const res = await sb.from('recetas').select('*, receta_items(*)').eq('cliente_id', vCliente.id).order('nombre');
+  asignarRecetas(res.data || []);
+  const el = document.getElementById('recetasList'); if(el) el.innerHTML = renderRecetasListHtml();
+  const sel = document.getElementById('entryFood');
+  if(sel){
+    const prev = sel.value;
+    populateFoodSelect();
+    if(prev && [...sel.options].some(o=>o.value === prev)){ sel.value = prev; onFoodChange(); }
+  }
+}
+function renderRecetasListHtml(){
+  const add = `<div style="text-align:right;margin-top:12px;"><button onclick="openRecetaModal()">+ Agregar</button></div>`;
+  if(!vRecetas.length) return `<p class="muted" style="margin:0;">Aún no tienes recetas.</p>${add}`;
+  const filas = vRecetas.map(r=>{
+    const t = recetaTotales(r.receta_items), n = Number(r.porciones) > 0 ? Number(r.porciones) : 1;
+    return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--border);">
+      <div style="min-width:0;"><div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(r.nombre)}</div>
+      <div class="muted" style="font-size:12px;">${n} ${n === 1 ? 'porción' : 'porciones'} · ${Math.round(t.kcal / n)} kcal c/u${t.faltan ? ' · revisa los ingredientes' : ''}</div></div>
+      <div style="white-space:nowrap;"><button class="icon-btn" title="Editar" onclick="openRecetaModal('${r.id}')">✎</button> <button class="icon-btn" title="Eliminar" onclick="deleteReceta('${r.id}')">✕</button></div>
+    </div>`;
+  }).join('');
+  return filas + add;
+}
+
+let vRecetaDraft = null;
+function recetaFilaNueva(){ return { alimento_id: (alimentosCache && alimentosCache[0]) ? alimentosCache[0].id : '', cantidad: 100, unidad_modo: 'g' }; }
+function openRecetaModal(id){
+  const r = id ? vRecetas.find(x=>x.id === id) : null;
+  vRecetaDraft = r
+    ? { id: r.id, nombre: r.nombre, porciones: String(r.porciones), peso: r.peso_total_g ? String(r.peso_total_g) : '',
+        items: (r.receta_items || []).slice().sort((a, b)=>(a.orden || 0) - (b.orden || 0)).map(it=>({ alimento_id: it.alimento_id, cantidad: it.cantidad, unidad_modo: it.unidad_modo })),
+        idsViejos: (r.receta_items || []).map(it=>it.id) }
+    : { id: null, nombre: '', porciones: '1', peso: '', items: [recetaFilaNueva()], idsViejos: [] };
+  document.getElementById('recModalTitulo').textContent = r ? 'Editar receta' : 'Nueva receta';
+  document.getElementById('rec_nombre').value = vRecetaDraft.nombre;
+  document.getElementById('rec_porciones').value = vRecetaDraft.porciones;
+  document.getElementById('rec_peso').value = vRecetaDraft.peso;
+  document.getElementById('recModalErr').textContent = '';
+  renderRecetaDraft();
+  document.getElementById('recModalBg').classList.add('show');
+}
+function closeRecetaModal(){ document.getElementById('recModalBg').classList.remove('show'); }
+function recModoSelectHtml(food, it, i){
+  const sel = v => it.unidad_modo === v ? ' selected' : '';
+  let opts;
+  if(food && foodSinPeso(food)) opts = `<option value="unidad" selected>${escHtml(capitalize(food.unidad_label))}</option>`;
+  else {
+    opts = `<option value="g"${sel('g')}>Gramos</option><option value="ml"${sel('ml')}>Mililitros</option>`;
+    if(food && food.unidad_label) opts += `<option value="unidad"${sel('unidad')}>${escHtml(capitalize(food.unidad_label))}</option>`;
+  }
+  return `<select style="flex:1;min-width:0;" onchange="updRecetaRow(${i},'unidad_modo',this.value)">${opts}</select>`;
+}
+function renderRecetaDraft(){
+  const byCat = {};
+  (alimentosCache || []).forEach(f=>{ (byCat[f.categoria] = byCat[f.categoria] || []).push(f); });
+  document.getElementById('recDraftRows').innerHTML = vRecetaDraft.items.map((it, i)=>{
+    const food = (alimentosCache || []).find(f=>String(f.id) === String(it.alimento_id));
+    const opts = Object.keys(byCat).map(cat=>`<optgroup label="${escHtml(cat)}">${byCat[cat].map(f=>`<option value="${f.id}"${String(f.id) === String(it.alimento_id) ? ' selected' : ''}>${escHtml(f.nombre)}</option>`).join('')}</optgroup>`).join('');
+    return `<div style="padding:8px 0;border-bottom:1px solid var(--border);">
+      <div style="display:flex;gap:6px;align-items:center;"><select style="flex:1;min-width:0;" onchange="updRecetaRow(${i},'alimento_id',this.value)">${opts}</select><button class="icon-btn" title="Quitar" onclick="removeRecetaRow(${i})">×</button></div>
+      <div style="display:flex;gap:6px;margin-top:6px;"><input type="number" step="any" min="0" style="flex:1;min-width:0;" value="${it.cantidad}" oninput="updRecetaRow(${i},'cantidad',this.value)">${recModoSelectHtml(food, it, i)}</div>
+    </div>`;
+  }).join('');
+  renderRecetaResumen();
+}
+function addRecetaRow(){ vRecetaDraft.items.push(recetaFilaNueva()); renderRecetaDraft(); }
+function removeRecetaRow(i){ vRecetaDraft.items.splice(i, 1); renderRecetaDraft(); }
+function updRecetaRow(i, field, val){
+  const it = vRecetaDraft.items[i]; if(!it) return;
+  if(field === 'cantidad'){ it.cantidad = val; renderRecetaResumen(); return; }
+  it[field] = val;
+  if(field === 'alimento_id'){
+    const food = (alimentosCache || []).find(f=>String(f.id) === String(val));
+    it.unidad_modo = 'g'; it.cantidad = 100;
+    if(foodSinPeso(food)){ it.unidad_modo = 'unidad'; it.cantidad = 1; }
+  }
+  if(field === 'unidad_modo') it.cantidad = val === 'unidad' ? 1 : 100;
+  renderRecetaDraft();
+}
+function updRecetaCampo(campo, val){ vRecetaDraft[campo] = val; renderRecetaResumen(); }
+function renderRecetaResumen(){
+  const box = document.getElementById('recResumen'); if(!box || !vRecetaDraft) return;
+  const d = vRecetaDraft, t = recetaTotales(d.items), n = parseFloat(d.porciones), peso = parseFloat(d.peso);
+  const nf = new Intl.NumberFormat('es-CO', { maximumFractionDigits: 0 });
+  let html = `<div style="border-top:1px solid var(--border);padding-top:10px;"><div class="muted" style="font-size:12px;">Total de la receta</div>
+    <div style="display:flex;justify-content:space-between;gap:8px;font-size:13px;padding:3px 0;"><b>${nf.format(Math.round(t.kcal))} kcal</b><span class="muted">Prot ${nf.format(Math.round(t.proteina))} · Carb ${nf.format(Math.round(t.carbohidratos))} · Grasa ${nf.format(Math.round(t.grasa))} g</span></div>`;
+  if(n > 0){
+    const linea = (nombre, v, col)=>`<div style="display:flex;justify-content:space-between;font-size:13px;padding:2px 0;"><span><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${col};margin-right:6px;"></span>${nombre}</span><span>${round1(v / n)} g</span></div>`;
+    html += `<div class="muted" style="font-size:12px;margin:10px 0 4px;">Por porción (1 de ${n}${peso > 0 ? ` · ≈ ${Math.round(peso / n)} g` : ''})</div>
+      <div style="font-size:14px;font-weight:600;padding:2px 0;">${nf.format(Math.round(t.kcal / n))} kcal</div>
+      ${linea('Proteína', t.proteina, '#D64545')}${linea('Carbohidratos', t.carbohidratos, '#3B6EA5')}${linea('Grasa', t.grasa, '#D9A72E')}${linea('Fibra', t.fibra, '#4C8C5C')}`;
+  } else html += `<p class="muted" style="font-size:12px;margin:8px 0 0;">Pon cuántas porciones rinde la receta para ver lo de cada una.</p>`;
+  box.innerHTML = html + '</div>';
+}
+async function saveReceta(){
+  const err = document.getElementById('recModalErr'); err.textContent = '';
+  const d = vRecetaDraft, nombre = (d.nombre || '').trim(), n = parseFloat(d.porciones), peso = parseFloat(d.peso);
+  if(!nombre){ err.textContent = 'Ponle un nombre a la receta.'; return; }
+  if(!(n > 0)){ err.textContent = 'Pon cuántas porciones rinde (mayor a 0).'; return; }
+  if(d.peso !== '' && !(peso > 0)){ err.textContent = 'El peso total debe ser mayor a 0, o déjalo vacío.'; return; }
+  if(!d.items.length){ err.textContent = 'Agrega al menos un ingrediente.'; return; }
+  for(const it of d.items){
+    if(!it.alimento_id || !(parseFloat(it.cantidad) > 0)){ err.textContent = 'Revisa que cada ingrediente tenga una cantidad mayor a 0.'; return; }
+  }
+  const btn = document.getElementById('recSaveBtn'); btn.disabled = true;
+  const fila = { nombre, porciones: n, peso_total_g: peso > 0 ? peso : null };
+  let recetaId = d.id;
+  if(recetaId){
+    const up = await sb.from('recetas').update(fila).eq('id', recetaId);
+    if(up.error){ err.textContent = 'No se pudo guardar: ' + up.error.message; btn.disabled = false; return; }
+  } else {
+    const ins = await sb.from('recetas').insert({ cliente_id: vCliente.id, ...fila }).select().single();
+    if(ins.error){ err.textContent = 'No se pudo guardar: ' + ins.error.message; btn.disabled = false; return; }
+    recetaId = ins.data.id;
+  }
+  // primero se guardan los ingredientes nuevos y después se borran los viejos, para no perder nada si algo falla
+  const items = d.items.map((it, i)=>({ receta_id: recetaId, alimento_id: it.alimento_id, cantidad: parseFloat(it.cantidad), unidad_modo: it.unidad_modo, orden: i + 1 }));
+  const ri = await sb.from('receta_items').insert(items);
+  if(ri.error){
+    if(!d.id) await sb.from('recetas').delete().eq('id', recetaId);
+    err.textContent = 'No se pudieron guardar los ingredientes: ' + ri.error.message; btn.disabled = false; return;
+  }
+  if(d.idsViejos && d.idsViejos.length) await sb.from('receta_items').delete().in('id', d.idsViejos);
+  btn.disabled = false;
+  closeRecetaModal();
+  await reloadRecetas();
+}
+async function deleteReceta(id){
+  const r = vRecetas.find(x=>x.id === id); if(!r) return;
+  if(!confirm(`¿Eliminar la receta "${r.nombre}"? Lo que ya registraste no cambia.`)) return;
+  const { error } = await sb.from('recetas').delete().eq('id', id);
+  if(error){ alert('No se pudo eliminar: ' + error.message); return; }
+  await reloadRecetas();
 }
 
 // ---------- Plantillas de comida ----------
@@ -4468,6 +4680,14 @@ window.switchClienteTab=switchClienteTab;
 window.renderClienteHome=renderClienteHome; window.renderClienteTabsScreen=renderClienteTabsScreen;
 window.toggleAccordionSection=toggleAccordionSection;
 window.cargarSeriesGrupo=cargarSeriesGrupo;
+window.openRecetaModal=openRecetaModal;
+window.closeRecetaModal=closeRecetaModal;
+window.saveReceta=saveReceta;
+window.deleteReceta=deleteReceta;
+window.addRecetaRow=addRecetaRow;
+window.removeRecetaRow=removeRecetaRow;
+window.updRecetaRow=updRecetaRow;
+window.updRecetaCampo=updRecetaCampo;
 window.cargarResumenMensual=cargarResumenMensual;
 window.descargarResumenMensualPDF=descargarResumenMensualPDF;
 window.openCatRename=openCatRename;
